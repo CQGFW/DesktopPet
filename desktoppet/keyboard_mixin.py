@@ -3,11 +3,12 @@
 
 按 QWERTY 左右分区选脚，未知键交替；系统自动重复忽略。"""
 import time
+from collections import Counter
 
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRectF, QTimer
 from PySide6.QtGui import QPainter, QColor
 
-from . import keyboard
+from . import config, keyboard
 
 
 class KeyboardMixin:
@@ -27,7 +28,12 @@ class KeyboardMixin:
         self._paw_held = [0, 0]
         self._paw_lift = [-1e9, -1e9]
         self._paw_alt = 0            # 未知分区按键交替用脚
-        self.key_listener = keyboard.KeyListener()
+        self._key_label = ""
+        self._char_counts = Counter()
+        self._key_label_timer = QTimer(self)
+        self._key_label_timer.setSingleShot(True)
+        self._key_label_timer.timeout.connect(self._clear_key_label)
+        self.key_listener = keyboard.KeyListener(labels_enabled=self.kb_enabled)
         self.key_listener.pressed.connect(self._on_global_key)
         self.key_listener.released.connect(self._on_global_key_up)
         self.key_listener.failed.connect(self._on_kb_hook_failed)
@@ -36,9 +42,12 @@ class KeyboardMixin:
     def _set_kb(self, on):
         """开关键盘互动：底部键盘区留白联动增减，脚底位置保持不动。"""
         self.kb_enabled = on
+        self.key_listener.labels_enabled = on
         self._held.clear()
         self._paw_held = [0, 0]
         self._paw_lift = [-1e9, -1e9]
+        self._key_label_timer.stop()
+        self._clear_key_label()
         self._rebuild_geometry()
         self._schedule_save()
         self.update()
@@ -49,10 +58,14 @@ class KeyboardMixin:
         self.act_kb.setEnabled(False)
         self.act_kb.setText("键盘互动（不可用）")
 
-    def _on_global_key(self, vk, key_id):
+    def _on_global_key(self, vk, key_id, label, text=""):
         """物理按键按下：按 QWERTY 左右分区选脚，未知键交替；自动重复忽略。"""
         self._input_on_key()
-        if not self.kb_enabled or self.reduced_motion or key_id in self._held:
+        if not self.kb_enabled:
+            return
+        # 长按产生的重复字符也算输入，猫爪动画仍只在首次按下时触发。
+        self._char_counts.update(text)
+        if self.reduced_motion or key_id in self._held:
             return
         if vk in keyboard.LEFT_VKS:
             side = 0
@@ -63,9 +76,38 @@ class KeyboardMixin:
             side = self._paw_alt
         self._held[key_id] = side
         self._paw_held[side] += 1
+        self._key_label = label
+        self._key_label_timer.start(keyboard.KEY_LABEL_MS)
         # 抬起时刻至少在按下后 keyboard.KB_TAP_HOLD_MS，快速敲击也有可见按压段
         self._paw_lift[side] = time.monotonic() + keyboard.KB_TAP_HOLD_MS / 1000.0
         self.update()
+
+    def _clear_key_label(self):
+        self._key_label = ""
+        self.update()
+
+    def _draw_key_label(self, p, cat):
+        if not self._key_label or self.reduced_motion:
+            return
+        font = p.font()
+        font.setBold(True)
+        font.setPixelSize(max(11, min(24, round(cat.height() * 0.13))))
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        text = metrics.elidedText(self._key_label, Qt.ElideRight, self.width() - 12)
+        w = metrics.horizontalAdvance(text) + 10
+        h = metrics.height() + 2
+        center = cat.x() + cat.width() * config.HEAD_PIVOT[0]
+        if self.facing < 0:
+            center = self.width() - center
+        x = max(1, min(center - w / 2, self.width() - w - 1))
+        rect = QRectF(x, max(1, cat.top() - h - 2), w, h)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QColor(150, 119, 93))
+        p.setBrush(QColor(255, 252, 245, 245))
+        p.drawRoundedRect(rect, 5, 5)
+        p.setPen(QColor(72, 52, 39))
+        p.drawText(rect, Qt.AlignCenter, text)
 
     def _on_global_key_up(self, vk, key_id):
         """物理按键松开：对应脚的按住计数 -1，归零后从抬起时刻开始回弹。"""

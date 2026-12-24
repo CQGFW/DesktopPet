@@ -12,6 +12,7 @@
 记录本身只做字典赋值与 time.monotonic()，不引入新的跨进程调用。"""
 import time
 from collections import Counter
+from threading import Lock
 
 from . import debuglog
 
@@ -24,15 +25,17 @@ _MAX_SAMPLES = 200
 _last_signature = None
 _last_log_time = 0.0
 LOG_HEARTBEAT_S = 5.0     # 路径不变时也每隔几秒记一行，证明轮询还活着
+_lock = Lock()
 
 
 def reset():
     global _last_signature, _last_log_time
-    last.clear()
-    stats.clear()
-    _durations.clear()
-    _last_signature = None
-    _last_log_time = 0.0
+    with _lock:
+        last.clear()
+        stats.clear()
+        _durations.clear()
+        _last_signature = None
+        _last_log_time = 0.0
 
 
 class Timer:
@@ -48,33 +51,49 @@ class Timer:
 def record_query(**fields):
     """query_input_context 收尾时调用：更新摘要、累计计数并按需写日志。"""
     global _last_signature, _last_log_time
-    last.clear()
-    last.update(fields)
-    stats["queries"] += 1
-    if fields.get("result") == "ok":
-        stats["ok"] += 1
-    stats["caret:%s" % fields.get("caret_source")] += 1
-    stats["candidate:%s" % fields.get("candidate_source")] += 1
-    ms = fields.get("total_ms")
-    if ms is not None:
-        _durations.append(ms)
-        del _durations[:-_MAX_SAMPLES]
+    should_log = False
     if debuglog.enabled():
         signature = (fields.get("result"), fields.get("caret_source"),
                      fields.get("candidate_source"), fields.get("process"))
-        now = time.monotonic()
-        if signature != _last_signature or now - _last_log_time >= LOG_HEARTBEAT_S:
-            _last_signature = signature
-            _last_log_time = now
-            debuglog.log("input_follow: " + summary_line(fields))
+    else:
+        signature = None
+    with _lock:
+        last.clear()
+        last.update(fields)
+        stats["queries"] += 1
+        if fields.get("result") == "ok":
+            stats["ok"] += 1
+        stats["caret:%s" % fields.get("caret_source")] += 1
+        stats["candidate:%s" % fields.get("candidate_source")] += 1
+        ms = fields.get("total_ms")
+        if ms is not None:
+            _durations.append(ms)
+            del _durations[:-_MAX_SAMPLES]
+        if signature is not None:
+            now = time.monotonic()
+            if signature != _last_signature or now - _last_log_time >= LOG_HEARTBEAT_S:
+                _last_signature = signature
+                _last_log_time = now
+                should_log = True
+    if should_log:
+        debuglog.log("input_follow: " + summary_line(fields))
 
 
 def summary_line(fields=None):
-    f = last if fields is None else fields
+    if fields is None:
+        with _lock:
+            fields = last.copy()
+    f = fields
     parts = ["result=%s" % f.get("result"),
              "process=%s" % f.get("process"),
              "caret=%s" % f.get("caret_source"),
              "candidate=%s" % f.get("candidate_source")]
+    if f.get("reason"):
+        parts.append("reason=%s" % f["reason"])
+    if f.get("uia_control_type") is not None:
+        parts.append("uia_control_type=%s" % f["uia_control_type"])
+    if f.get("uia_reason"):
+        parts.append("uia_reason=%s" % f["uia_reason"])
     for key in ("gui_ms", "uia_caret_ms", "wechat_ms", "imm_ms", "uia_cand_ms", "total_ms"):
         if f.get(key) is not None:
             parts.append("%s=%.1f" % (key, f[key]))
@@ -87,17 +106,21 @@ def summary_line(fields=None):
 
 def report():
     """给用户复制用的多行诊断文本。"""
+    with _lock:
+        counts = stats.copy()
+        durations = list(_durations)
+        fields = last.copy()
     lines = ["[输入跟随诊断]"]
-    if not stats["queries"]:
+    if not counts["queries"]:
         lines.append("尚未进行过探测（在任意文本框里敲几个键后再试）。")
         return "\n".join(lines)
-    avg = sum(_durations) / len(_durations) if _durations else 0.0
-    worst = max(_durations) if _durations else 0.0
+    avg = sum(durations) / len(durations) if durations else 0.0
+    worst = max(durations, default=0.0)
     lines.append("探测次数 %d，成功 %d，最近 %d 次平均 %.1f ms，最长 %.1f ms"
-                 % (stats["queries"], stats["ok"], len(_durations), avg, worst))
+                 % (counts["queries"], counts["ok"], len(durations), avg, worst))
     lines.append("插入符来源：" + ", ".join(
-        "%s=%d" % (k[6:], v) for k, v in sorted(stats.items()) if k.startswith("caret:")))
+        "%s=%d" % (k[6:], v) for k, v in sorted(counts.items()) if k.startswith("caret:")))
     lines.append("候选框来源：" + ", ".join(
-        "%s=%d" % (k[10:], v) for k, v in sorted(stats.items()) if k.startswith("candidate:")))
-    lines.append("最近一次：" + summary_line())
+        "%s=%d" % (k[10:], v) for k, v in sorted(counts.items()) if k.startswith("candidate:")))
+    lines.append("最近一次：" + summary_line(fields))
     return "\n".join(lines)

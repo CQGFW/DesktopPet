@@ -4,6 +4,7 @@
 三条路径都很贵（前者全量枚举窗口，后者几十次跨进程 COM 调用），
 对外统一经 candidate_rect() 的节流缓存提供。"""
 import ctypes
+import ctypes.wintypes as wintypes
 import time
 
 from PySide6.QtCore import QRect
@@ -24,23 +25,21 @@ WECHAT_IME_PROCESSES = {
 _CANDIDATE_CACHE = None   # (deadline, foreground_hwnd, caret_center, rect)
 
 
-def candidate_form_rect(form):
-    """Convert a winapi.CANDIDATEFORM to its screen-space exclusion rectangle."""
-    if (form.rcArea.right > form.rcArea.left
-            and form.rcArea.bottom > form.rcArea.top):
-        return QRect(form.rcArea.left, form.rcArea.top,
-                     form.rcArea.right - form.rcArea.left,
-                     form.rcArea.bottom - form.rcArea.top)
-    return QRect(form.ptCurrentPos.x, form.ptCurrentPos.y,
+def candidate_form_rect(hwnd, form):
+    """Estimate the candidate rectangle from a window-relative CFS_CANDIDATEPOS."""
+    # CFS_EXCLUDE 的 rcArea 是候选窗要避开的区域，无法据此定位候选窗。
+    if form.dwStyle != winapi.CFS_CANDIDATEPOS:
+        return None
+    x, y = form.ptCurrentPos.x, form.ptCurrentPos.y
+    anchor = winapi.client_rect_to_screen(hwnd, wintypes.RECT(x, y, x, y))
+    if anchor is None:
+        return None
+    return QRect(anchor.x(), anchor.y(),
                  config.INPUT_IME_FALLBACK_W, config.INPUT_IME_FALLBACK_H)
 
 
 def imm_candidate_rect(hwnd):
-    """Read the traditional IMM candidate exclusion area, when one is exposed.
-
-    winapi.CANDIDATEFORM coordinates are already in screen coordinates.  They must
-    not be passed through ClientToScreen, unlike winapi.GUITHREADINFO.rcCaret above.
-    """
+    """Read a traditional IMM candidate position when one is exposed."""
     if not hwnd or not winapi.configure():
         return None
     try:
@@ -53,7 +52,7 @@ def imm_candidate_rect(hwnd):
             form.dwIndex = 0
             if not imm32.ImmGetCandidateWindow(himc, 0, ctypes.byref(form)):
                 return None
-            return candidate_form_rect(form)
+            return candidate_form_rect(hwnd, form)
         finally:
             imm32.ImmReleaseContext(hwnd, himc)
     except Exception:

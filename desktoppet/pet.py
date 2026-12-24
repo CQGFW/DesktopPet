@@ -181,6 +181,7 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.save()
         if self.facing < 0:
             # 向左走：整幅画面绕窗口中线水平镜像；键盘 / 脚掌一并镜像，位置关系不变
             p.translate(self.width(), 0)
@@ -204,6 +205,8 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
         if self.kb_enabled:
             press_px = self._draw_keyboard(p) * config.PAW_PRESS_FRAC
         self._draw_paws(p, r, press_px)
+        p.restore()
+        self._draw_key_label(p, r)
 
     # ---------- 互动事件 ----------
     def mousePressEvent(self, e):

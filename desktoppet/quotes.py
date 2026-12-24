@@ -33,11 +33,13 @@ def _load(path):
     """读一份语录文件；只保留值为非空字符串列表的池，其余键（如说明）忽略。"""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("quote pools must be a JSON object")
     pools = {}
     for key, value in data.items():
         if key.startswith("_") or not isinstance(value, list):
             continue
-        items = [str(x).strip() for x in value if str(x).strip()]
+        items = [item.strip() for item in value if isinstance(item, str) and item.strip()]
         if items:
             pools[key] = items
     return pools

@@ -3,9 +3,10 @@
 import os
 import sys
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from . import single_instance, uia
+from . import runlog, single_instance
 from .pet import Pet
 
 
@@ -23,11 +24,28 @@ def main(argv=None, instance_name=None):
         if getattr(sys, "frozen", False):
             os._exit(0)
         return 0
-    pet = Pet()
-    guard.setParent(pet)
-    guard.activated.connect(pet.wake_up)
-    app.aboutToQuit.connect(pet.key_listener.stop)   # 退出时结束钩子线程
-    app.aboutToQuit.connect(pet.save_settings)
-    app.aboutToQuit.connect(uia.shutdown)            # 释放 UIA 客户端与 COM
-    pet.show()
-    return app.exec()
+    log = runlog.RunLog()
+    with log.monitor():
+        pet = Pet()
+        guard.setParent(pet)
+        guard.activated.connect(pet.wake_up)
+        heartbeat = QTimer(pet)
+        heartbeat.timeout.connect(log.heartbeat)
+
+        def quitting():
+            heartbeat.stop()
+            log.record("quitting", source="menu" if pet.menu_exit_requested else "qt")
+
+        app.aboutToQuit.connect(quitting)
+        app.aboutToQuit.connect(pet.key_listener.stop)
+        app.aboutToQuit.connect(pet.save_settings)
+        app.aboutToQuit.connect(pet._close_input_probe)
+        try:
+            pet.show()
+            heartbeat.start(runlog.HEARTBEAT_MS)
+            code = app.exec()
+            log.record("exit", code=code)
+            return code
+        finally:
+            heartbeat.stop()
+            app.aboutToQuit.disconnect(quitting)

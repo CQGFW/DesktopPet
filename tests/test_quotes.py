@@ -64,12 +64,21 @@ def test_user_file_reloads_when_modified(user_dir):
     assert quotes.candidates("click", hour=15)[0] == "改过了"
 
 
-def test_broken_user_file_falls_back_to_builtin(user_dir):
+@pytest.mark.parametrize("text", ["{not json", "[]", "null", "42"])
+def test_broken_user_file_falls_back_to_builtin(user_dir, text):
     path = quotes.user_path()
     os.makedirs(os.path.dirname(path))
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write("{not json")
+        fh.write(text)
     assert quotes.candidates("click", hour=15)[0] in quotes._builtin_pools()["click"]
+
+
+def test_pool_only_uses_nonempty_strings(user_dir):
+    path = quotes.ensure_user_file()
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"click": [None, 2, [], {}, " ", " 喵~ "], "idle": [False]}, fh)
+    assert quotes.pools()["click"] == ["喵~"]
+    assert quotes.pools()["idle"] == quotes._builtin_pools()["idle"]
 
 
 def test_ensure_user_file_copies_builtin_once(user_dir):

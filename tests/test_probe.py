@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """输入跟随诊断：路径与耗时被记录，报告可读，日志去重。"""
 import pytest
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPoint, QRect
 
 from desktoppet import debuglog, ime, input_follow, probe, uia, winapi
 
@@ -28,12 +28,14 @@ def test_record_query_updates_last_and_stats():
     probe.record_query(result="ok", caret_source="uia", candidate_source="imm",
                        total_ms=3.5, process="notepad.exe")
     probe.record_query(result="fail", caret_source="none", candidate_source="none",
-                       total_ms=1.0, process="explorer.exe")
+                       total_ms=1.0, process="explorer.exe", uia_control_type=50008,
+                       uia_reason="focused control is not an edit")
     assert probe.stats["queries"] == 2 and probe.stats["ok"] == 1
     assert probe.stats["caret:uia"] == 1 and probe.stats["candidate:none"] == 1
     assert probe.last["process"] == "explorer.exe"
     text = probe.report()
     assert "探测次数 2，成功 1" in text and "uia=1" in text and "explorer.exe" in text
+    assert "uia_control_type=50008" in text and "uia_reason=focused control is not an edit" in text
 
 
 def test_candidate_probe_records_which_path_hit(monkeypatch):
@@ -60,6 +62,7 @@ def test_query_records_failure_reason_when_winapi_is_missing(monkeypatch):
     assert input_follow.query_input_context() is None
     assert probe.last["result"] == "fail" and probe.last["reason"] == "winapi unavailable"
     assert probe.last["total_ms"] >= 0
+    assert "reason=winapi unavailable" in probe.report()
 
 
 def test_query_records_a_full_success_path(monkeypatch):
@@ -85,6 +88,7 @@ def test_query_records_a_full_success_path(monkeypatch):
     monkeypatch.setattr(winapi, "process_name", lambda pid: "notepad.exe")
     monkeypatch.setattr(winapi, "client_rect_to_screen", lambda h, r: CARET)
     monkeypatch.setattr(winapi, "window_rect", lambda h: QRect(250, 180, 140, 45))
+    monkeypatch.setattr(winapi, "monitor_origin", lambda point: QPoint(0, 0))
     monkeypatch.setattr(ime, "candidate_rect", lambda *a: BAR)
     ime._PROBE_INFO["candidate_source"] = "wechat"
     context = input_follow.query_input_context()

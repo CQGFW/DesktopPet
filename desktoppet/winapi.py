@@ -8,7 +8,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPoint, QRect
 
 from . import debuglog
 
@@ -23,6 +23,8 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TOPMOST = 0x00000008
 WS_EX_LAYERED = 0x00080000
+MONITOR_DEFAULTTONEAREST = 2
+CFS_CANDIDATEPOS = 0x0040
 
 _INPUT_APIS_READY = False
 _OWN_PROCESS_ID = None
@@ -49,6 +51,14 @@ class CANDIDATEFORM(ctypes.Structure):
                 ("dwStyle", wintypes.DWORD),
                 ("ptCurrentPos", wintypes.POINT),
                 ("rcArea", wintypes.RECT)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -77,6 +87,7 @@ def configure():
     try:
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetForegroundWindow.argtypes = ()
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         user32.GetWindowThreadProcessId.argtypes = (
             wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
@@ -95,6 +106,20 @@ def configure():
         user32.GetWindowRect.restype = wintypes.BOOL
         user32.GetWindowRect.argtypes = (
             wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        user32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MONITORINFO))
+
+        # 较旧的 Windows 可能没有完整的跨 DPI awareness 转换 API。
+        if _has_dpi_conversion(user32):
+            user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.GetWindowDpiAwarenessContext.argtypes = (wintypes.HWND,)
+            user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.SetThreadDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+            user32.LogicalToPhysicalPointForPerMonitorDPI.restype = wintypes.BOOL
+            user32.LogicalToPhysicalPointForPerMonitorDPI.argtypes = (
+                wintypes.HWND, ctypes.POINTER(wintypes.POINT))
 
         kernel32 = ctypes.windll.kernel32
         kernel32.GetCurrentProcessId.restype = wintypes.DWORD
@@ -141,17 +166,38 @@ def window_rect(hwnd):
         return None
 
 
+def _has_dpi_conversion(user32):
+    return (hasattr(user32, "GetWindowDpiAwarenessContext")
+            and hasattr(user32, "SetThreadDpiAwarenessContext")
+            and hasattr(user32, "LogicalToPhysicalPointForPerMonitorDPI"))
+
+
 def client_rect_to_screen(hwnd, rect):
-    """Convert a Win32 client-coordinate RECT to a non-empty Qt screen QRect."""
+    """Convert a target window's client coordinates to physical screen pixels."""
     if not configure():
         return None
     try:
         user32 = ctypes.windll.user32
         top_left = wintypes.POINT(rect.left, rect.top)
         bottom_right = wintypes.POINT(rect.right, rect.bottom)
-        if not user32.ClientToScreen(hwnd, ctypes.byref(top_left)):
-            return None
-        if not user32.ClientToScreen(hwnd, ctypes.byref(bottom_right)):
+        points = (ctypes.byref(top_left), ctypes.byref(bottom_right))
+        previous_dpi = None
+        if _has_dpi_conversion(user32):
+            window_dpi = user32.GetWindowDpiAwarenessContext(hwnd)
+            if not window_dpi:
+                return None
+            previous_dpi = user32.SetThreadDpiAwarenessContext(window_dpi)
+            if not previous_dpi:
+                return None
+        try:
+            if not all(user32.ClientToScreen(hwnd, point) for point in points):
+                return None
+        finally:
+            if previous_dpi:
+                user32.SetThreadDpiAwarenessContext(previous_dpi)
+        if previous_dpi and not all(
+            user32.LogicalToPhysicalPointForPerMonitorDPI(hwnd, point) for point in points
+        ):
             return None
         width = max(1, bottom_right.x - top_left.x)
         height = max(1, bottom_right.y - top_left.y)
@@ -159,6 +205,23 @@ def client_rect_to_screen(hwnd, rect):
     except Exception:
         debuglog.exception('client_rect_to_screen')
         return None
+
+
+def foreground_window():
+    """Read the foreground HWND after the input probe has configured Win32."""
+    return ctypes.windll.user32.GetForegroundWindow()
+
+
+def monitor_origin(point):
+    """Find the native monitor origin for a physical desktop point."""
+    user32 = ctypes.windll.user32
+    monitor = user32.MonitorFromPoint(wintypes.POINT(point.x(), point.y()),
+                                      MONITOR_DEFAULTTONEAREST)
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    return QPoint(info.rcMonitor.left, info.rcMonitor.top)
 
 
 def is_generic_popup_style(style, exstyle):

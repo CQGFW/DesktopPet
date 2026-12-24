@@ -8,12 +8,40 @@ from desktoppet import APP_VERSION
 def test_menu_layout(pet):
     labels = [action.text() for action in pet.menu.actions() if action.text()]
     assert labels == ["DesktopPet %s" % APP_VERSION, "始终置顶", "自动走动",
-                      "键盘互动", "输入跟随", "输入跟随大小", "开机自动启动",
-                      "编辑语录…", "复制输入跟随诊断", "退出"]
+                      "键盘互动", "字符输入统计", "输入跟随", "输入跟随大小", "开机自动启动",
+                      "编辑语录…", "复制输入跟随诊断", "打开运行日志", "退出"]
 
 
 def test_version_header_is_display_only(pet):
     assert not pet.menu.actions()[0].isEnabled()
+
+
+def test_open_run_logs(pet, tmp_path, monkeypatch):
+    from desktoppet import menu_mixin
+    from pathlib import Path
+    opened = []
+    monkeypatch.setattr(menu_mixin.runlog, "directory", lambda: tmp_path)
+    monkeypatch.setattr(menu_mixin.QDesktopServices, "openUrl",
+                        lambda url: opened.append(Path(url.toLocalFile())) or True)
+    next(a for a in pet.menu.actions() if a.text() == "打开运行日志").trigger()
+    assert opened == [tmp_path]
+
+
+def test_character_ranking_from_keyboard_events(pet):
+    menu = pet.char_stats_menu
+    menu.aboutToShow.emit()
+    assert [row.text() for row in menu.actions()] == ["本次运行暂无输入"]
+    for char, count in [("a", 1), ("A", 3), ("&", 5), (" ", 2), ("1", 4), ("b", 6)]:
+        for _ in range(count):
+            pet.key_listener.pressed.emit(ord(char.upper()), 30, char, char)
+        pet._on_global_key_up(ord(char.upper()), 30)
+    pet.key_listener.pressed.emit(0x25, 75, "←", "")
+    pet.act_kb.setChecked(False)
+    pet.key_listener.pressed.emit(65, 30, "a", "a")
+    menu.aboutToShow.emit()
+    assert [row.text() for row in menu.actions()] == [
+        "b　6 次", "&&　5 次", "1　4 次", "A　3 次", "空格　2 次"]
+    assert pet._char_counts["a"] == 1
 
 
 class TestTopmostToggle:

@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices
 from PySide6.QtWidgets import QMenu, QApplication
 
-from . import autostart, config, probe, quotes
+from . import autostart, config, probe, quotes, runlog
 from . import APP_VERSION
 
 
@@ -38,6 +38,11 @@ class MenuMixin:
         self.act_kb.setCheckable(True)
         self.act_kb.setChecked(self.kb_enabled)
         self.act_kb.toggled.connect(self._set_kb)
+
+        self.char_stats_menu = QMenu("字符输入统计", self.menu)
+        self.menu.addMenu(self.char_stats_menu)
+        self.char_stats_menu.addAction("本次运行暂无输入").setEnabled(False)
+        self.char_stats_menu.aboutToShow.connect(self._refresh_char_stats)
 
         self.act_input = self.menu.addAction("输入跟随")
         self.act_input.setCheckable(True)
@@ -76,8 +81,30 @@ class MenuMixin:
         self.menu.addSeparator()
         self.menu.addAction("编辑语录…", self._edit_quotes)
         self.menu.addAction("复制输入跟随诊断", self._copy_probe_report)
+        self.menu.addAction("打开运行日志", self._open_run_logs)
         self.menu.addSeparator()
-        self.menu.addAction("退出", QApplication.quit)
+        self.menu_exit_requested = False
+        self.menu.addAction("退出", self._quit_from_menu)
+
+    def _quit_from_menu(self):
+        self.menu_exit_requested = True
+        QApplication.quit()
+
+    def _open_run_logs(self):
+        folder = runlog.directory()
+        if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.say("无法打开运行日志目录")
+
+    def _refresh_char_stats(self):
+        menu = self.char_stats_menu
+        menu.clear()
+        top = self._char_counts.most_common(5)
+        if not top:
+            menu.addAction("本次运行暂无输入").setEnabled(False)
+        for char, count in top:
+            # QAction 把 & 当成快捷键前缀，菜单中显示字面字符需写成 &&。
+            name = "空格" if char == " " else char.replace("&", "&&")
+            menu.addAction(f"{name}　{count} 次").setEnabled(False)
 
     # ---------- 语录文件 ----------
     def _edit_quotes(self):

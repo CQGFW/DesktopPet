@@ -2,9 +2,11 @@
 """输入跟随 Mixin：前台输入时临时缩小并跟随光标，避开输入框与 IME 候选区。
 
 停止输入 1 秒后恢复原位置与缩放。服从系统"减少动态效果"开关。"""
-from PySide6.QtCore import QTimer, QPoint
+import time
 
-from . import config, ime, input_follow, placement
+from PySide6.QtCore import QPoint, QTimer, Qt
+
+from . import config, input_follow, placement
 
 
 class InputFollowMixin:
@@ -20,8 +22,15 @@ class InputFollowMixin:
         self.input_follow_active = False
         self.input_saved_scale = None
         self.input_saved_foot = None
+        self._input_session = 0
+        self._input_probe_pending = False
+        self._input_retry_requested = False
+        self._input_deadline = 0.0
+        self._input_probe = input_follow.InputProbe(self)
+        self._input_probe.completed.connect(self._finish_input_probe, Qt.QueuedConnection)
         self.input_idle_timer = QTimer(self)
         self.input_idle_timer.setSingleShot(True)
+        self.input_idle_timer.setTimerType(Qt.PreciseTimer)
         self.input_idle_timer.timeout.connect(self._stop_input_follow)
         self.input_poll_timer = QTimer(self)
         self.input_poll_timer.setInterval(config.INPUT_POLL_MS)
@@ -51,45 +60,65 @@ class InputFollowMixin:
         self._schedule_save()
 
     def _input_follow_allowed(self):
-        """输入跟随会让宠物在屏幕上大幅跳动，是最显眼的一种动效，
-        因此与呼吸 / 转头 / 走动一样服从系统"减少动态效果"。"""
-        return self.input_follow_enabled and not self.reduced_motion
+        return (self.input_follow_enabled and not self.reduced_motion
+                and not self.dragging and not self.menu.isVisible())
 
     def _input_on_key(self):
         """Enter or refresh input-follow mode when the foreground exposes a caret."""
         if not self._input_follow_allowed():
             return
-        if self.input_follow_active:
-            # 已在跟随中：位置由 input_poll_timer 按 config.INPUT_POLL_MS 刷新，
-            # 这里只需为按键续期空闲计时。跨进程查询很贵，不必每键重跑一次。
-            self.input_idle_timer.start(config.INPUT_IDLE_MS)
-            return
-        context = input_follow.query_input_context()
-        if context is None:
-            return
-        self._stop_fling()   # 飞行中被输入接住：先停在当前位置，再记锚点
-        self.input_saved_scale = self.scale
-        self.input_saved_foot = QPoint(
-            self.x() + self.width() // 2, self.y() + self.height())
-        self.input_follow_active = True
-        self._set_scale(self.input_follow_scale)
-        self.input_poll_timer.start()
-        self._move_to_input_context(context)
+        self._input_deadline = time.monotonic() + config.INPUT_IDLE_MS / 1000
         self.input_idle_timer.start(config.INPUT_IDLE_MS)
+        # 已在跟随中时，按键只续期。位置由轮询定时器刷新。
+        if not self.input_follow_active:
+            if self._input_probe_pending:
+                self._input_retry_requested = True
+            else:
+                self._request_input_context()
+
+    def _request_input_context(self):
+        if self._input_probe_pending:
+            return
+        self._input_probe_pending = True
+        self._input_probe.request(self._input_session)
+
+    def _finish_input_probe(self, session, native_context):
+        self._input_probe_pending = False
+        retry_requested = self._input_retry_requested
+        self._input_retry_requested = False
+        if not self._input_follow_allowed() or time.monotonic() >= self._input_deadline:
+            return
+        if session != self._input_session:
+            # 旧请求执行期间又有新按键时，给新会话补一次探测。
+            self._request_input_context()
+            return
+        context = input_follow.to_qt_context(native_context)
+        if context is None:
+            if retry_requested:
+                self._request_input_context()
+            return
+        if not self.input_follow_active:
+            self._stop_fling()   # 飞行中被输入接住：先停在当前位置，再记锚点
+            self.input_saved_scale = self.scale
+            self.input_saved_foot = QPoint(
+                self.x() + self.width() // 2, self.y() + self.height())
+            self.input_follow_active = True
+            self._set_scale(self.input_follow_scale)
+            self.input_poll_timer.start()
+        self._move_to_input_context(context)
 
     def _input_follow_tick(self):
         """Refresh after the target application has processed the latest key."""
-        if not self.input_follow_active:
-            return
-        context = input_follow.query_input_context()
-        if context is not None:
-            self._move_to_input_context(context)
+        if self.input_follow_active and self._input_follow_allowed():
+            self._request_input_context()
 
     def _stop_input_follow(self):
         """Leave input mode and restore the exact pre-input scale and foot anchor."""
         self.input_idle_timer.stop()
         self.input_poll_timer.stop()
-        ime.reset_cache()   # 下次进入输入跟随时重新探测，不沿用旧结论
+        self._input_deadline = 0.0
+        self._input_retry_requested = False
+        self._input_session += 1
         if not self.input_follow_active:
             return
         saved_scale = self.input_saved_scale
@@ -100,3 +129,7 @@ class InputFollowMixin:
         self._set_scale(saved_scale)
         self._apply_geometry(saved_foot.x(), saved_foot.y())
         self.update()
+
+    def _close_input_probe(self):
+        self._stop_input_follow()
+        self._input_probe.close()

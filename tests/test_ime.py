@@ -2,31 +2,45 @@
 """IME 候选框识别：坐标语义、进程/样式筛选、枚举失败兜底、探测节流缓存。"""
 import os
 
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QRect
 
-from desktoppet import ime, winapi
+from desktoppet import config, ime, winapi
 
 CARET = QRect(226, 105, 2, 22)
 BAR = QRect(216, 134, 572, 44)
 
 
 class TestCandidateFormRect:
-    """IMM 的 CANDIDATEFORM 已经是屏幕坐标，不能再过 ClientToScreen。
+    def test_candidate_position_is_relative_to_its_window(self, monkeypatch):
+        def to_screen(hwnd, rect):
+            assert hwnd == 42
+            assert (rect.left, rect.top, rect.right, rect.bottom) == (20, 10, 20, 10)
+            return QRect(-880, 410, 1, 1)
 
-    夹具刻意用非零的窗口原点，一旦有人误加坐标转换就会被这里抓到。"""
-
-    def test_uses_area_when_present(self):
+        monkeypatch.setattr(winapi, "client_rect_to_screen", to_screen)
         form = winapi.CANDIDATEFORM()
+        form.dwStyle = winapi.CFS_CANDIDATEPOS
+        form.ptCurrentPos.x, form.ptCurrentPos.y = 20, 10
+        assert ime.candidate_form_rect(42, form) == QRect(
+            -880, 410, config.INPUT_IME_FALLBACK_W, config.INPUT_IME_FALLBACK_H)
+
+    def test_exclusion_area_does_not_describe_the_candidate_window(self, monkeypatch):
+        monkeypatch.setattr(ime, "wechat_candidate_rect", lambda *args: None)
+        form = winapi.CANDIDATEFORM()
+        form.dwStyle = 0x0080  # CFS_EXCLUDE
         form.rcArea.left, form.rcArea.top = 720, 410
         form.rcArea.right, form.rcArea.bottom = 980, 510
-        assert ime.candidate_form_rect(form) == QRect(720, 410, 260, 100)
+        monkeypatch.setattr(ime, "imm_candidate_rect", lambda hwnd: ime.candidate_form_rect(hwnd, form))
+        monkeypatch.setattr(ime.uia, "candidate_rect", lambda caret: BAR)
+        assert ime.candidate_form_rect(42, form) is None
+        assert ime.discover_candidate(CARET, 42, ()) == BAR
+        assert ime.take_probe_info()["candidate_source"] == "uia"
 
-    def test_falls_back_to_current_pos_when_area_is_empty(self):
+    def test_candidate_position_falls_back_when_conversion_fails(self, monkeypatch):
+        monkeypatch.setattr(winapi, "client_rect_to_screen", lambda *args: None)
         form = winapi.CANDIDATEFORM()
-        form.ptCurrentPos.x, form.ptCurrentPos.y = 720, 410
-        form.rcArea.left = form.rcArea.right = 720
-        form.rcArea.top = form.rcArea.bottom = 410
-        assert ime.candidate_form_rect(form).topLeft() == QPoint(720, 410)
+        form.dwStyle = winapi.CFS_CANDIDATEPOS
+        assert ime.candidate_form_rect(42, form) is None
 
 
 class TestSelectWechatCandidate:

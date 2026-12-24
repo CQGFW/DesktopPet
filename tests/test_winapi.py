@@ -3,8 +3,44 @@
 import time
 
 import pytest
+from PySide6.QtCore import QRect
 
 from desktoppet import winapi
+
+
+@pytest.mark.parametrize("can_map", [True, False])
+def test_client_rect_uses_target_dpi_and_restores_worker_dpi(monkeypatch, can_map):
+    class User32:
+        dpi = -4
+
+        def GetWindowDpiAwarenessContext(self, hwnd):
+            assert hwnd == 42
+            return -1
+
+        def SetThreadDpiAwarenessContext(self, dpi):
+            previous, self.dpi = self.dpi, dpi
+            return previous
+
+        def ClientToScreen(self, hwnd, point):
+            assert hwnd == 42 and self.dpi == -1
+            point._obj.x += 100
+            point._obj.y += 200
+            return can_map
+
+        def LogicalToPhysicalPointForPerMonitorDPI(self, hwnd, point):
+            assert hwnd == 42 and self.dpi == -4
+            point._obj.x *= 2
+            point._obj.y *= 2
+            return True
+
+    user32 = User32()
+    monkeypatch.setattr(winapi.ctypes.windll, "user32", user32)
+    monkeypatch.setattr(winapi, "configure", lambda: True)
+
+    rect = winapi.client_rect_to_screen(42, winapi.wintypes.RECT(1, 2, 3, 12))
+
+    assert user32.dpi == -4
+    assert rect == (QRect(202, 404, 4, 20) if can_map else None)
 
 
 @pytest.fixture(autouse=True)
