@@ -40,7 +40,8 @@ class InputFollowMixin:
         pos = placement.safe_position(context.caret, context.focus,
                                       context.candidate, self.size(),
                                       context.screen)
-        self.move(pos)
+        if self.pos() != pos:
+            self.move(pos)
 
     def _set_input_follow(self, on):
         """开关输入跟随；关闭时立刻退出跟随并还原位置与缩放。"""
@@ -69,7 +70,9 @@ class InputFollowMixin:
             return
         self._input_deadline = time.monotonic() + config.INPUT_IDLE_MS / 1000
         self.input_idle_timer.start(config.INPUT_IDLE_MS)
-        # 已在跟随中时，按键只续期。位置由轮询定时器刷新。
+        # 连续按键不能反复重启轮询，否则可能一直等不到下一次探测。
+        if self.input_poll_timer.interval() != config.INPUT_POLL_MS:
+            self.input_poll_timer.setInterval(config.INPUT_POLL_MS)
         if not self.input_follow_active:
             if self._input_probe_pending:
                 self._input_retry_requested = True
@@ -110,6 +113,13 @@ class InputFollowMixin:
     def _input_follow_tick(self):
         """Refresh after the target application has processed the latest key."""
         if self.input_follow_active and self._input_follow_allowed():
+            remaining = (self._input_deadline - time.monotonic()) * 1000
+            if remaining <= 0:
+                return
+            # 停键后短暂维持高频，等待候选框更新；余下时间降低跨进程探测频率。
+            if (remaining <= config.INPUT_IDLE_MS - config.INPUT_QUIET_MS
+                    and self.input_poll_timer.interval() != config.INPUT_SLOW_POLL_MS):
+                self.input_poll_timer.setInterval(config.INPUT_SLOW_POLL_MS)
             self._request_input_context()
 
     def _stop_input_follow(self):

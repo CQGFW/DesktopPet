@@ -13,7 +13,7 @@ import random
 import time
 
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QTimer
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import bubble, config, quotes, settings, sprite
@@ -41,7 +41,6 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
                   config.INPUT_SCALE_DEFAULT))
         self._saved_flags = saved_flags
 
-        self.src = QPixmap(config.resource_path("cat_soft.png"))   # 高清羽化素材
         self.scale = saved_scale
         self.kb_enabled = saved_flags["keyboard"]  # 键盘互动开关（影响底部键盘区留白）
         self.input_follow_enabled = saved_flags["input_follow"]
@@ -51,14 +50,17 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
         self._press_pos = None
 
         self._init_animation()
+        self._init_input_follow()
 
-        layers = sprite.build_layers(self.src)
+        # 原图只用于分层，避免 QPixmap 从文件加载时将原图留在全局缓存中。
+        layers = sprite.build_layers(QImage(config.resource_path("cat_soft.png")))
         self.body_src = layers.body
         self.head_src = layers.head
         self.head_x_frac = layers.head_x_frac
         self.head_h_frac = layers.head_h_frac
         self.paw_srcs = layers.paw_srcs
         self.paw_fracs = layers.paw_fracs
+        self._scaled_layers = {}
         self._rebuild_pixmap()
 
         scr = QApplication.primaryScreen().availableGeometry()
@@ -69,7 +71,6 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
         self.last_quote = None    # 上一条语录，随机时避免连续重复
 
         self._init_menu()
-        self._init_input_follow()
         self._init_keyboard()
         self._init_walk()
         self._init_fling()
@@ -119,14 +120,18 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
     # ---------- 素材缩放与窗口几何 ----------
     def _rebuild_pixmap(self):
         hpx = round(config.BASE_H * self.scale)
-        self.pix = self.src.scaledToHeight(hpx, Qt.SmoothTransformation)
-        self.body_pix = self.body_src.scaledToHeight(hpx, Qt.SmoothTransformation)
-        head_h = max(1, round(self.head_src.height() * hpx / self.src.height()))
-        self.head_pix = self.head_src.scaledToHeight(head_h, Qt.SmoothTransformation)
-        self.paw_pix = [
-            ps.scaledToHeight(max(1, round(ps.height() * hpx / self.src.height())),
-                              Qt.SmoothTransformation)
-            for ps in self.paw_srcs]
+        # 平时和输入跟随各保留最近一套，滚轮缩放不累积历史尺寸。
+        layers = self._scaled_layers.get(self.input_follow_active)
+        if layers is None or layers[0].height() != hpx:
+            def scaled(layer):
+                height = max(1, round(layer.height() * hpx / self.body_src.height()))
+                return layer.scaledToHeight(height, Qt.SmoothTransformation)
+
+            layers = (scaled(self.body_src), scaled(self.head_src),
+                      [scaled(paw) for paw in self.paw_srcs])
+            self._scaled_layers[self.input_follow_active] = layers
+        # 身体层与原图尺寸一致，布局直接使用它的宽高。
+        self.pix, self.head_pix, self.paw_pix = layers
         # 窗口内为动画预留的空间：头顶留跳跃高度，左右留抖动/压扁/转头的余量，
         # 底部留放小键盘的区域（键盘互动）
         self.top_pad = round(self.pix.height() * 0.32)
@@ -187,7 +192,7 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
             p.translate(self.width(), 0)
             p.scale(-1, 1)
         r = self._layout()
-        p.drawPixmap(r, self.body_pix, QRectF(self.body_pix.rect()))
+        p.drawPixmap(r, self.pix, QRectF(self.pix.rect()))
         # 头部层：绕颈部转轴旋转后叠回身体（0° 时逐像素还原原图）
         px = r.x() + r.width() * config.HEAD_PIVOT[0]
         py = r.y() + r.height() * config.HEAD_PIVOT[1]
@@ -200,13 +205,23 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
                            r.height() * self.head_h_frac)
         p.drawPixmap(head_rect, self.head_pix, QRectF(self.head_pix.rect()))
         p.restore()
-        # 脚已从身体抠出：键盘画在身体前，脚层最后叠回（敲键时压向键盘）
+        # 键盘画在身体前，脚层最后叠回（敲键时压向键盘）
         press_px = 0.0
         if self.kb_enabled:
             press_px = self._draw_keyboard(p) * config.PAW_PRESS_FRAC
         self._draw_paws(p, r, press_px)
         p.restore()
         self._draw_key_label(p, r)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_frame_timer()
+        self._sync_walk_timer()
+
+    def hideEvent(self, event):
+        self.frame_timer.stop()
+        self.walk_timer.stop()
+        super().hideEvent(event)
 
     # ---------- 互动事件 ----------
     def mousePressEvent(self, e):
@@ -215,6 +230,8 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
         self._reset_idle_timer()
         if e.button() == Qt.LeftButton:
             self.dragging = True
+            if self.head_angle:
+                self._sync_frame_timer(fast=True)
             self._press_pos = e.globalPosition().toPoint()
             self.drag_offset = self._press_pos - self.pos()
             self._fling_begin_drag(self._press_pos)
@@ -226,10 +243,13 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
             pos = e.globalPosition().toPoint()
             self.move(pos - self.drag_offset)
             self._fling_track(pos)
+        else:
+            self._sync_frame_timer(fast=True)
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
             self.dragging = False
+            self._sync_frame_timer(fast=True)
             pos = e.globalPosition().toPoint()
             # 拖拽可能把宠物拖去别的屏幕 / 区域外：丢弃旧目标，停留后按当前屏幕重选
             if self.walk_enabled:
@@ -248,6 +268,8 @@ class Pet(MenuMixin, KeyboardMixin, InputFollowMixin, FlingMixin, WalkMixin,
 
     def leaveEvent(self, _):
         self.hover_pos = None   # 头部由 _frame 平滑回正
+        if self.head_angle:
+            self._sync_frame_timer(fast=True)
 
     def contextMenuEvent(self, e):
         self._stop_fling()

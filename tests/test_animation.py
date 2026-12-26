@@ -17,6 +17,37 @@ def hover_at(pet, fx, fy):
 
 
 class TestIdle:
+    def test_hide_and_reduced_motion_suspend_periodic_frames(self, pet, monkeypatch):
+        pet.act_walk.setChecked(True)
+        pet.hide()
+        assert not pet.frame_timer.isActive() and not pet.walk_timer.isActive()
+        pet.show()
+        assert pet.frame_timer.isActive() and pet.walk_timer.isActive()
+        monkeypatch.setattr(winapi, "query_reduced_motion", lambda: True)
+        pet._poll_reduced_motion()
+        assert not pet.frame_timer.isActive() and not pet.walk_timer.isActive()
+        assert pet.rm_timer.isActive()
+        monkeypatch.setattr(winapi, "query_reduced_motion", lambda: False)
+        pet._poll_reduced_motion()
+        assert pet.frame_timer.isActive() and pet.walk_timer.isActive()
+
+    def test_only_transitions_need_fast_frames(self, pet):
+        pet._frame()
+        assert pet.frame_timer.interval() == config.BREATH_FRAME_MS > config.FRAME_MS
+        hover_at(pet, 0.9, 0.2)
+        pet._frame()
+        assert pet.frame_timer.interval() == config.FRAME_MS
+        for _ in range(60):
+            pet._frame()
+        assert pet.frame_timer.interval() == config.BREATH_FRAME_MS
+        pet.act_input.setChecked(False)
+        pet._on_global_key(ord("A"), 30, "a")
+        pet._on_global_key_up(ord("A"), 30)
+        assert pet.frame_timer.interval() == config.FRAME_MS
+        pet._paw_lift = [-1e9, -1e9]
+        pet._frame()
+        assert pet.frame_timer.interval() == config.BREATH_FRAME_MS
+
     def test_v1_walk_state_is_gone(self, pet):
         assert not hasattr(pet, "vx") and not hasattr(pet, "behave")
 

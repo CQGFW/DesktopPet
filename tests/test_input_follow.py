@@ -57,6 +57,35 @@ def test_key_activates_and_shrinks(pet, caret):
     assert pet.input_poll_timer.isActive() and pet.input_idle_timer.isActive()
 
 
+def test_poll_slows_after_typing_and_resumes_on_key(pet, caret):
+    pet._input_on_key()
+    assert pet.input_poll_timer.interval() == config.INPUT_POLL_MS
+    pet._input_deadline -= (config.INPUT_QUIET_MS + 1) / 1000
+    pet._input_follow_tick()
+    assert pet.input_poll_timer.interval() == config.INPUT_SLOW_POLL_MS
+    pet._input_on_key()
+    assert pet.input_poll_timer.interval() == config.INPUT_POLL_MS
+    pet._stop_input_follow()
+    assert not pet.input_poll_timer.isActive()
+    assert_restored(pet, caret)
+
+
+def test_follow_reuses_both_sizes_without_accumulating_zoom_levels(pet, caret):
+    normal = pet.pix.cacheKey()
+    pet._input_on_key()
+    small = pet.pix.cacheKey()
+    assert small != normal
+    pet._stop_input_follow()
+    assert pet.pix.cacheKey() == normal
+    pet._input_on_key()
+    assert pet.pix.cacheKey() == small
+    pet._stop_input_follow()
+    for scale in (0.25, 0.76, 1.14, 1.5):
+        pet._set_scale(scale)
+        assert pet.pix.height() == round(config.BASE_H * scale)
+    assert len(pet._scaled_layers) == 2
+
+
 def test_repeated_keys_are_idempotent(pet, caret):
     """连续敲键不能把已缩小的比例再当成"原始比例"存一次。"""
     pet._input_on_key()

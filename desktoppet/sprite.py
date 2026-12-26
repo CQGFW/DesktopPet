@@ -12,11 +12,11 @@ Layers = namedtuple(
     "Layers", "body head head_x_frac head_h_frac paw_srcs paw_fracs")
 
 
-def build_layers(src_pixmap):
+def build_layers(image):
     """按原图分辨率把猫图拆成 body（头部核心区抠空）与 head（左 / 下边羽化）。
     0° 时 head 叠回 body 逐像素还原原图；转头时过渡带的原位皮毛垫底遮住接缝。
     只在启动时做一次，缩放时直接对两层按高度重采样。"""
-    src = src_pixmap.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    src = image.convertToFormat(QImage.Format_ARGB32_Premultiplied)
     w, h = src.width(), src.height()
     core_x = round(w * config.HEAD_CORE_X)
     core_y = round(h * config.HEAD_CORE_Y)

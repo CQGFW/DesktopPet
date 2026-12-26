@@ -71,6 +71,10 @@ def test_walks_from_outside_the_region_at_a_uniform_speed(walker):
     assert walker.walk_target is None, "must converge to target"
     assert previous == (target.x(), target.y())
     assert walker.walk_pause_timer.isActive(), "must pause before the next target"
+    assert not walker.walk_timer.isActive()
+    walker.walk_pause_timer.stop()
+    walker._on_walk_pause_done()
+    assert walker.walk_timer.isActive() and walker.walk_target is not None
 
 
 @pytest.mark.parametrize("pause", ["dragging", "reduced_motion", "bubble"])

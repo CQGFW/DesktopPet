@@ -2,11 +2,12 @@
 """键盘互动 Mixin：全局键盘钩子驱动两只前脚拍打身前小键盘。
 
 按 QWERTY 左右分区选脚，未知键交替；系统自动重复忽略。"""
+import math
 import time
 from collections import Counter
 
-from PySide6.QtCore import Qt, QRectF, QTimer
-from PySide6.QtGui import QPainter, QColor
+from PySide6.QtCore import Qt, QPointF, QRectF, QTimer
+from PySide6.QtGui import QPainter, QColor, QPixmap
 
 from . import config, keyboard
 
@@ -20,6 +21,7 @@ class KeyboardMixin:
     self.act_kb。"""
 
     def _init_keyboard(self):
+        self._keyboard_cache = None
         # 键盘互动：全局钩子监听敲键，两只脚拍打身前小键盘。
         # _held 记录按住中的物理键标识 → 所用脚（忽略系统自动重复、松键配对）；
         # _paw_held[i] 为该脚当前按住的键数，>0 时脚保持压下；
@@ -42,6 +44,7 @@ class KeyboardMixin:
     def _set_kb(self, on):
         """开关键盘互动：底部键盘区留白联动增减，脚底位置保持不动。"""
         self.kb_enabled = on
+        self._keyboard_cache = None
         self.key_listener.labels_enabled = on
         self._held.clear()
         self._paw_held = [0, 0]
@@ -118,7 +121,15 @@ class KeyboardMixin:
         if self._paw_held[side] <= 0:
             self._paw_held[side] = 0
             self._paw_lift[side] = max(self._paw_lift[side], time.monotonic())
+            self._sync_frame_timer(fast=True)
             self.update()
+
+    def _paws_lifting(self):
+        if not self.kb_enabled:
+            return False
+        cutoff = time.monotonic() - keyboard.KB_TAP_LIFT_MS / 1000
+        return any(not held and lift > cutoff
+                   for held, lift in zip(self._paw_held, self._paw_lift))
 
     def _paw_progress(self, side, now):
         """脚掌按压进度（0 悬停 ~ 1 压在键上）：按住保持压下，松开平滑抬回。"""
@@ -131,13 +142,31 @@ class KeyboardMixin:
         return 0.0
 
     def _draw_keyboard(self, p):
-        """画身前小键盘（固定在地面，不随互动动画位移）；返回键盘高度。"""
+        """键盘不随动画变形，只缓存当前尺寸和屏幕像素比下的键盘区域。"""
         kw = self.pix.width() * 0.62
         kh = self.bottom_pad * 1.35
         kx = (self.width() - kw) / 2
         ky = self.height() - 2 - kh
-        kb = QRectF(kx, ky, kw, kh)
+        ratio = p.device().devicePixelRatioF()
+        key = (kx, ky, kw, kh, ratio)
+        if self._keyboard_cache is None or self._keyboard_cache[0] != key:
+            # 对齐物理像素，四周给描边和抗锯齿留白。
+            x = math.floor((kx - 2) * ratio) / ratio
+            y = math.floor((ky - 2) * ratio) / ratio
+            layer = QPixmap(math.ceil((kw + 4) * ratio) + 1,
+                            math.ceil((kh + 4) * ratio) + 1)
+            layer.setDevicePixelRatio(ratio)
+            layer.fill(Qt.transparent)
+            with QPainter(layer) as painter:
+                self._paint_keyboard(painter, kx - x, ky - y, kw, kh)
+            self._keyboard_cache = (key, QPointF(x, y), layer)
+        _, origin, layer = self._keyboard_cache
+        p.drawPixmap(origin, layer)
+        return kh
 
+    @staticmethod
+    def _paint_keyboard(p, kx, ky, kw, kh):
+        kb = QRectF(kx, ky, kw, kh)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(QColor(45, 47, 56))
         p.setBrush(QColor(70, 72, 82))
@@ -155,7 +184,6 @@ class KeyboardMixin:
                 x = kx + gap + c * (key_w + gap)
                 p.drawRoundedRect(QRectF(x, y, key_w, key_h),
                                   key_h * 0.25, key_h * 0.25)
-        return kh
 
     def _draw_paws(self, p, r, press_px):
         """把从原图裁出的两只脚原位叠回（静止时与身体逐像素重合）；

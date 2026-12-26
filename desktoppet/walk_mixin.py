@@ -74,12 +74,21 @@ class WalkMixin:
         恢复后由 _walk_tick 兜底重新计时。"""
         if self.walk_enabled and not self._walk_paused():
             self._pick_walk_target()
+        self._sync_walk_timer()
+
+    def _sync_walk_timer(self):
+        if (self.walk_enabled and self.isVisible() and not self.reduced_motion
+                and not self.walk_pause_timer.isActive()):
+            if not self.walk_timer.isActive():
+                self.walk_timer.start()
+        else:
+            self.walk_timer.stop()
 
     def _set_walk(self, on):
         self.walk_enabled = on
         if on:
             self._pick_walk_target()
-            self.walk_timer.start()
+            self._sync_walk_timer()
         else:
             self.walk_timer.stop()
             self.walk_pause_timer.stop()
@@ -91,6 +100,7 @@ class WalkMixin:
         self._schedule_save()
 
     def _restart_walk_pause(self):
+        self.walk_timer.stop()
         self.walk_pause_timer.start(
             random.randint(config.WALK_PAUSE_MIN_MS, config.WALK_PAUSE_MAX_MS))
 

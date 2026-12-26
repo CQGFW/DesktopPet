@@ -47,7 +47,6 @@ class AnimationMixin:
         # 动画帧驱动（呼吸 + 头部角度平滑）；减少动态效果时自动静默
         self.frame_timer = QTimer(self)
         self.frame_timer.timeout.connect(self._frame)
-        self.frame_timer.start(config.FRAME_MS)
 
         # 定期复查系统"减少动态效果"开关，随系统设置即时降级 / 恢复
         self.rm_timer = QTimer(self)
@@ -55,6 +54,18 @@ class AnimationMixin:
         self.rm_timer.start(4000)
 
     # ---------- 呼吸 / 头部跟随 ----------
+    def _sync_frame_timer(self, fast=False):
+        """仅在可见时驱动呼吸。输入事件可立即切回短帧，避免等待下一次呼吸。"""
+        if self.reduced_motion or not self.isVisible():
+            self.frame_timer.stop()
+            return
+        # 放大后呼吸位移也更大，适当提高刷新率。
+        interval = (config.FRAME_MS if fast else
+                    round(config.BREATH_FRAME_MS / max(1.0, self.scale)))
+        # 重启活动定时器会推迟下一帧，连续鼠标事件不能反复重置它。
+        if not self.frame_timer.isActive() or self.frame_timer.interval() != interval:
+            self.frame_timer.start(interval)
+
     def _breath_scales(self, t):
         """呼吸缩放系数 (宽, 高)：纵向正弦起伏、横向轻微反相；减少动态效果时恒 1。"""
         if self.reduced_motion:
@@ -91,7 +102,10 @@ class AnimationMixin:
         self.head_angle += (self.head_target - self.head_angle) * k
         if abs(self.head_angle - self.head_target) < 0.02:
             self.head_angle = self.head_target
-        self.update()
+        self._sync_frame_timer(self.head_angle != self.head_target or self._paws_lifting())
+        # 互动动画已有更快的重绘时钟。
+        if not self.anim_timer.isActive():
+            self.update()
 
     def _poll_reduced_motion(self):
         rm = winapi.query_reduced_motion()
@@ -106,6 +120,8 @@ class AnimationMixin:
                 self._stop_fling()          # 飞行途中开启：原地停下
             else:
                 self.t0 = time.monotonic()   # 呼吸从静止相位平滑起步
+            self._sync_frame_timer()
+            self._sync_walk_timer()
             self.update()
 
     # ---------- 互动动画 ----------
