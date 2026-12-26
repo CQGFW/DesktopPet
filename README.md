@@ -1,6 +1,8 @@
 # DesktopPet 桌面宠物
 
-一只常驻桌面的小猫，基于 PySide6 实现。窗口透明、置顶、可拖拽，带呼吸与头部跟随动画。
+一只常驻桌面的小猫，窗口透明、置顶、可拖拽，带呼吸与头部跟随动画。
+
+项目提供 [Rust 原生版（Windows x64）](native/README.md) 和 Python / PySide6 版。两版共用偏好设置和用户语录。下文的运行与打包命令适用于 Python 版。
 
 ![pet](cat_soft.png)
 

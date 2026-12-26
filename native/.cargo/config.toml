@@ -1,0 +1,3 @@
+# 发布物可在没有安装 MSVC 运行库的 Windows 机器上启动。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
